@@ -38,7 +38,8 @@ function run(file, args) {
 }
 
 function powershell(command) {
-  return execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], { encoding: "utf8" }).trim();
+  // Errors are expected while the installer is mid-swap; callers handle them, so keep them out of the log.
+  return execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 }
 
 function installedExe() {
