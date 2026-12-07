@@ -58,6 +58,15 @@ function readRelease(json, downloadPrefix) {
   };
 }
 
+/* Windows will not delete or run a file that is still open for writing, so
+   "written" is not enough: wait until the file has really been closed. */
+function whenClosed(stream) {
+  return new Promise((resolve) => {
+    if (stream.closed) resolve();
+    else stream.once("close", resolve);
+  });
+}
+
 function explain(error, fallback) {
   if (error && error.plain) return error.message;
   if (error && (error.name === "TimeoutError" || error.name === "AbortError")) return "GitHub took too long to answer";
@@ -180,9 +189,12 @@ function createUpdater(options) {
           set({ progress: percent });
         }
       }
-      await new Promise((resolve, reject) => out.end((error) => (error || diskError ? reject(error || diskError) : resolve())));
+      out.end();
+      await whenClosed(out);
+      if (diskError) throw diskError;
     } catch (error) {
       out.destroy();
+      await whenClosed(out);
       await fs.promises.rm(file, { force: true }).catch(() => {});
       if (job.cancelled || error.plain) throw error;
       if (job.stalled) throw fail("the download stopped part-way");
