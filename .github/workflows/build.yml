@@ -1,0 +1,117 @@
+name: Build
+
+# Proves the app works on real Windows, builds the installer, and on main
+# puts that installer on the Releases page.
+on:
+  push:
+    branches:
+      - main
+      - "claude/**"
+    paths-ignore:
+      - "**.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  installer:
+    name: Test and build the Windows installer
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: desktop
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Unit tests (notes file, OBS watcher, Firebot listener)
+        run: npm test
+
+      - name: Build the app
+        run: npm run pack
+
+      - name: Run the built app end to end on Windows
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\shots" | Out-Null
+          $env:DJK_SHOTS = "$env:RUNNER_TEMP\shots"
+          $env:DJK_APP_EXE = (Resolve-Path "dist\win-unpacked\IamDJK Stream Notes.exe").Path
+          npm run smoke
+
+      - name: Build the installer
+        run: npm run dist
+
+      - name: Upload the installer
+        uses: actions/upload-artifact@v5
+        with:
+          name: IamDJK-Stream-Notes-Setup
+          path: desktop/dist/IamDJK-Stream-Notes-Setup-*.exe
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload screenshots from the Windows run
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: windows-screenshots
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # A separate job, so the permission to publish is never present while
+  # third-party packages are being installed and run.
+  release:
+    name: Put the installer on the Releases page
+    needs: installer
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: IamDJK-Stream-Notes-Setup
+
+      - name: Publish
+        shell: bash
+        run: |
+          set -euo pipefail
+          file=$(ls IamDJK-Stream-Notes-Setup-*.exe)
+          version=${file#IamDJK-Stream-Notes-Setup-}
+          version=${version%.exe}
+          tag="v$version"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            # Same version number as before: swap in the newer build.
+            gh release upload "$tag" "$file" --clobber
+          else
+            cat > notes.md <<'NOTES'
+          Download the `.exe` below and run it. It installs for your Windows user (no admin needed), adds a desktop shortcut and starts the app.
+
+          The installer is not code-signed, so Windows shows "Windows protected your PC" the first time. Choose **More info**, then **Run anyway**.
+
+          Setting up the `!reminder` chat command takes a few minutes in Firebot. The steps are in the app under **Settings > Firebot**.
+          NOTES
+            gh release create "$tag" "$file" --target "$GITHUB_SHA" --title "IamDJK Stream Notes $version" --notes-file notes.md
+          fi

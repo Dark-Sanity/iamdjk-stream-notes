@@ -1,0 +1,62 @@
+{
+  "name": "iamdjk-stream-notes",
+  "productName": "IamDJK Stream Notes",
+  "version": "0.1.0",
+  "description": "Pre-stream checklist and reminder notes for IamDJK, tied to OBS and Firebot.",
+  "private": true,
+  "author": "IamDJK",
+  "license": "UNLICENSED",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test ../test/core.test.js ../test/desktop.test.js",
+    "dist": "electron-builder --win --x64 --publish never",
+    "smoke": "node ../test/app.smoke.js",
+    "pack": "electron-builder --win --x64 --dir --publish never"
+  },
+  "devDependencies": {
+    "electron": "45.4.1",
+    "electron-builder": "26.18.0",
+    "playwright-core": "1.65.1"
+  },
+  "build": {
+    "appId": "com.iamdjk.streamnotes",
+    "productName": "IamDJK Stream Notes",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "preload-quick.js",
+      "lib/**",
+      "assets/**",
+      "build/icon.png",
+      {
+        "from": "../ui",
+        "to": "ui"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "runAfterFinish": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "IamDJK Stream Notes",
+      "artifactName": "IamDJK-Stream-Notes-Setup-${version}.${ext}"
+    }
+  }
+}
