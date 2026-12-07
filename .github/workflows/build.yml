@@ -42,7 +42,7 @@ jobs:
       - name: Install
         run: npm ci
 
-      - name: Unit tests (notes file, OBS watcher, Firebot listener)
+      - name: Unit tests (notes file, OBS watcher, Firebot listener, update check)
         run: npm test
 
       - name: Build the app
@@ -58,6 +58,19 @@ jobs:
 
       - name: Build the installer
         run: npm run dist
+
+      # The update test needs something newer to update to: the same app, numbered 99.0.0.
+      # It goes to its own folder and is never uploaded.
+      - name: Build a second installer with a higher version number
+        run: npm run dist:next
+
+      - name: Install the app, then have it update itself to the second installer
+        shell: pwsh
+        run: |
+          $env:DJK_SHOTS = "$env:RUNNER_TEMP\shots"
+          $env:DJK_INSTALLER = (Get-ChildItem "dist\IamDJK-Stream-Notes-Setup-*.exe" | Select-Object -First 1).FullName
+          $env:DJK_NEXT_INSTALLER = (Resolve-Path "dist-next\IamDJK-Stream-Notes-Setup-99.0.0.exe").Path
+          npm run update-test
 
       - name: Upload the installer
         uses: actions/upload-artifact@v5

@@ -569,6 +569,14 @@
           ["Notes file",
             "Everything is saved to one file on your PC, and Show in folder opens the folder it is in. Nothing is uploaded anywhere.",
             [button("btn small", "Show in folder")]]
+        ]),
+        group("Updates", [
+          ["Check for updates",
+            "Asks GitHub whether a newer version is out. The app only checks when you press this, never by itself. The card also shows the version you have.",
+            [button("btn small", "Check for updates")]],
+          ["Download and install",
+            "Shows up when a newer version is out. The app downloads it, closes, installs it and opens again, in about a minute. Your notes, checklists and settings are kept. Best done before or after a stream, because the app is away while it updates.",
+            [button("btn primary", "Download and install")]]
         ])
       )
     );
@@ -586,6 +594,7 @@
               menuItem("Pre-stream checklist"),
               h("hr"),
               menuItem("Start with Windows", "", true),
+              menuItem("Check for updates"),
               h("hr"),
               menuItem("Quit")
             ),
@@ -598,7 +607,9 @@
         legend([
           ["Click the icon", "Opens the main window."],
           ["Right-click the icon",
-            "A short menu with the main window, the quick note, the pre-stream checklist, the Start with Windows switch and Quit."],
+            "A short menu with the main window, the quick note, the pre-stream checklist, the Start with Windows switch, Check for updates and Quit."],
+          ["Check for updates",
+            "Opens Settings and looks for a newer version, the same as the button there."],
           ["Quit",
             "The only way to close the app completely. The X on the window just hides it."],
           ["If you cannot see the icon",
@@ -637,6 +648,9 @@
         line("Minimize and X",
           "Show a short message.",
           "Minimize the window, or hide it to the tray."),
+        line("Updates",
+          "Pretend. The version numbers are examples and nothing is downloaded.",
+          "The app asks GitHub, and installs the newer version when you tell it to."),
         line("Your notes",
           "Saved in this browser only. Load sample notes and Start empty in the test bench reset them.",
           "Saved to a file on your PC.")

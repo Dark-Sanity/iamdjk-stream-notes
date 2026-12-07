@@ -58,7 +58,31 @@
   function plural(n, one, many) { return n + " " + (n === 1 ? one : many); }
 
   /* ---------- render ---------- */
+  /* A click must end on the button it started on. Typing in a field and then
+     clicking a button makes the field save itself first, and redrawing the
+     view at that moment, between press and release, would lose the click.
+     So while the mouse button or a finger is down, redraws wait. */
+  var pointerDown = false;
+  var renderOwed = false;
+  var pointerTimer = null;
+
+  function pointerPressed() {
+    pointerDown = true;
+    clearTimeout(pointerTimer);
+    pointerTimer = setTimeout(pointerReleased, 1500); // a press that never ends must not freeze the window
+  }
+
+  function pointerReleased() {
+    clearTimeout(pointerTimer);
+    if (!pointerDown) return;
+    pointerDown = false;
+    // After the click itself has been handled, catch up on anything that waited.
+    if (renderOwed) setTimeout(function () { if (renderOwed) render(); }, 0);
+  }
+
   function render() {
+    if (pointerDown) { renderOwed = true; return; }
+    renderOwed = false;
     keepFocus(function () {
       renderChrome();
       if (ui.view === "reminders") renderReminders();
@@ -726,12 +750,78 @@
       ));
     }
 
-    root.appendChild(h("p", {
-      class: "hint",
-      text: isDesktop
-        ? "IamDJK Stream Notes " + (status.version || "")
-        : "Preview build. OBS and Firebot are simulated here, and notes stay in this browser."
-    }));
+    root.appendChild(h("h2", { class: "group-title", text: "Updates" }));
+    root.appendChild(updateCard());
+
+    if (!isDesktop) {
+      root.appendChild(h("p", { class: "hint", text: "Preview build. OBS and Firebot are simulated here, and notes stay in this browser." }));
+    }
+  }
+
+  /* The app only looks for a newer version when he asks. The Windows app does
+     the asking and the installing; this card shows where it has got to. */
+  function updateCard() {
+    var up = status.update || { state: "idle" };
+    var version = status.version || "";
+    var latest = up.latest || "";
+    var busy = up.state === "checking";
+    var line;
+    var hints = [];
+    var meter = null;
+    var buttons = [];
+
+    function act(name, label, primary) {
+      return h("button", {
+        class: primary ? "btn primary" : "btn small",
+        type: "button",
+        text: label,
+        "data-fk": "update:" + name,
+        "aria-disabled": busy && name === "check" ? "true" : null,
+        onclick: function () { host.update(name); }
+      });
+    }
+
+    if (up.state === "checking") {
+      line = h("p", { class: "statusline" }, h("span", { class: "dot" }), "Checking for a newer version");
+      buttons.push(act("check", "Checking"));
+    } else if (up.state === "current") {
+      line = h("p", { class: "statusline" }, h("span", { class: "dot ok" }), "Version " + version + " is the newest");
+      buttons.push(act("check", "Check again"));
+    } else if (up.state === "available") {
+      line = h("p", { class: "statusline" }, h("span", { class: "dot ok" }), "Version " + latest + " is out");
+      if (up.canInstall) {
+        hints.push("You have " + version + ". Updating takes about a minute: the app closes, installs the new version and opens again. Your notes, checklists and settings are kept.");
+        if (Core.isObsOpen(state)) hints.push("OBS is open. The app is away while it updates, so you may want to wait until after the stream.");
+        buttons.push(act("install", "Download and install", true));
+      } else {
+        hints.push("You have " + version + ". This copy was not set up by the installer, so it cannot update itself. Get the new installer from the download page.");
+        buttons.push(act("page", "Open the download page", true));
+      }
+    } else if (up.state === "downloading") {
+      line = h("p", { class: "statusline" }, h("span", { class: "dot" }), "Downloading version " + latest,
+        h("span", { class: "num", text: (up.progress || 0) + "%" }));
+      meter = h("progress", { class: "meter", max: "100", value: up.progress || 0, "aria-label": "Download progress" });
+      buttons.push(act("cancel", "Cancel"));
+    } else if (up.state === "installing") {
+      line = h("p", { class: "statusline" }, h("span", { class: "dot ok" }), "Installing version " + latest);
+      hints.push("The app closes now and opens again when the update is in.");
+    } else if (up.state === "error") {
+      line = h("p", { class: "statusline bad" }, h("span", { class: "dot bad" }), up.error || "Could not check for updates.");
+      buttons.push(act("check", "Try again"), act("page", "Open the download page"));
+    } else {
+      line = h("p", { class: "statusline" }, h("span", { class: "dot" }), "Version " + version);
+      hints.push("Looks on GitHub for a newer version. The app only checks when you press the button.");
+      buttons.push(act("check", "Check for updates"));
+    }
+    line.setAttribute("role", "status");
+
+    return h("div", { class: "card", id: "update-card" },
+      line,
+      meter,
+      hints.map(function (text) { return h("p", { class: "hint", text: text }); }),
+      buttons.length ? h("div", { class: "rowflex" }, buttons) : null,
+      isDesktop ? null : h("p", { class: "g-note", text: "Simulated in this preview. The version numbers are examples and nothing is downloaded." })
+    );
   }
 
   function firebotCard() {
@@ -828,6 +918,11 @@
     Promise.resolve(attempt).then(function () { toast(done); }, function () {
       toast("Could not copy. Select the text and copy it by hand.");
     });
+  }
+
+  function sameButUpdate(a, b) {
+    function rest(s) { return JSON.stringify(Object.assign({}, s, { update: null })); }
+    return rest(a) === rest(b);
   }
 
   /* ---------- after-stream recap ---------- */
@@ -994,6 +1089,8 @@
     } else if (event.type === "view") {
       ui.view = event.view;
       render();
+    } else if (event.type === "toast") {
+      toast(event.text);
     }
   }
 
@@ -1004,6 +1101,11 @@
   }
 
   function wire() {
+    document.addEventListener("pointerdown", pointerPressed, true);
+    document.addEventListener("pointerup", pointerReleased, true);
+    document.addEventListener("pointercancel", pointerReleased, true);
+    window.addEventListener("blur", pointerReleased);
+
     $("jot").addEventListener("submit", function (event) {
       event.preventDefault();
       var input = $("jot-input");
@@ -1302,7 +1404,65 @@
     var STORE = "iamdjk-stream-notes.preview.v1";
     var stateSubs = [];
     var eventSubs = [];
+    var statusSubs = [];
     var current = load();
+    // A pretend update, so the Updates card can be tried. The numbers are examples.
+    var sim = null;
+    var simTimer = null;
+    resetSim();
+
+    function resetSim() {
+      clearTimeout(simTimer);
+      clearInterval(simTimer);
+      sim = { version: "1.0.0", update: { state: "idle", latest: null, progress: 0, error: null, canInstall: true, updated: false } };
+    }
+
+    function statusNow() {
+      return {
+        firebot: { state: "simulated", port: current.settings.firebotPort },
+        hotkey: { ok: true },
+        version: sim.version,
+        update: Object.assign({}, sim.update)
+      };
+    }
+
+    function setUpdate(changes) {
+      Object.assign(sim.update, changes);
+      var now = statusNow();
+      statusSubs.forEach(function (cb) { cb(now); });
+    }
+
+    function update(name) {
+      var up = sim.update;
+      if (name === "check") {
+        if (up.state === "checking" || up.state === "downloading" || up.state === "installing") return;
+        setUpdate({ state: "checking", error: null, progress: 0 });
+        simTimer = setTimeout(function () {
+          if (sim.version === "1.0.0") setUpdate({ state: "available", latest: "1.1.0" });
+          else setUpdate({ state: "current", latest: sim.version });
+        }, 900);
+      } else if (name === "install") {
+        if (up.state !== "available") return;
+        setUpdate({ state: "downloading", progress: 0 });
+        simTimer = setInterval(function () {
+          var next = Math.min(100, sim.update.progress + 6);
+          if (next < 100) { setUpdate({ progress: next }); return; }
+          clearInterval(simTimer);
+          setUpdate({ state: "installing", progress: 100 });
+          simTimer = setTimeout(function () {
+            sim.version = sim.update.latest;
+            setUpdate({ state: "current" });
+            api.emit({ type: "toast", text: "Updated to version " + sim.version + ". The installed app closes and opens again at this point." });
+          }, 1500);
+        }, 110);
+      } else if (name === "cancel") {
+        if (up.state !== "downloading") return;
+        clearInterval(simTimer);
+        setUpdate({ state: "available", progress: 0 });
+      } else if (name === "page") {
+        api.emit({ type: "toast", text: "The installed app opens the download page in your browser." });
+      }
+    }
 
     function sample() {
       var now = Date.now();
@@ -1349,9 +1509,7 @@
     var api = {
       kind: "preview",
       getState: function () { return Promise.resolve(current); },
-      getStatus: function () {
-        return Promise.resolve({ firebot: { state: "simulated", port: current.settings.firebotPort }, hotkey: { ok: true }, version: "preview" });
-      },
+      getStatus: function () { return Promise.resolve(statusNow()); },
       dispatch: function (action) {
         var next = Core.reduce(current, action);
         if (next === current) return;
@@ -1359,10 +1517,11 @@
         publish();
       },
       onState: function (cb) { stateSubs.push(cb); },
-      onStatus: function () {},
+      onStatus: function (cb) { statusSubs.push(cb); },
       onEvent: function (cb) { eventSubs.push(cb); },
       emit: function (event) { eventSubs.forEach(function (cb) { cb(event); }); },
       windowAction: function () {},
+      update: update,
       copy: function (text) { return navigator.clipboard.writeText(text); },
       sendTest: function () {
         api.incoming("Firebot test", "Test reminder from the Firebot link");
@@ -1382,6 +1541,8 @@
         current = withSamples ? sample() : Core.defaultState();
         current.settings.firebotKey = "preview-key";
         publish();
+        resetSim();
+        setUpdate({});
       }
     };
     return api;
@@ -1392,11 +1553,23 @@
   wire();
   if (!isDesktop) { buildBench(); setupGuide(); }
   host.onState(function (next) { state = next; render(); });
-  host.onStatus(function (next) { status = next; render(); });
+  host.onStatus(function (next) {
+    var before = status;
+    status = next;
+    // Download progress arrives many times a second. Redraw only the card it
+    // belongs to, so a half-typed field elsewhere in Settings is left alone.
+    var card = $("update-card");
+    if (card && !pointerDown && ui.view === "settings" && sameButUpdate(before, next)) {
+      keepFocus(function () { card.replaceWith(updateCard()); });
+      return;
+    }
+    render();
+  });
   host.onEvent(onHostEvent);
   Promise.all([host.getState(), host.getStatus()]).then(function (loaded) {
     state = loaded[0];
     status = loaded[1] || status;
     render();
+    if (isDesktop && status.update && status.update.updated) toast("Updated to version " + status.version + ".");
   });
 })();

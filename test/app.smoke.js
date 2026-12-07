@@ -39,7 +39,32 @@ function get(url) {
   });
 }
 
+/* A pretend GitHub on this PC, so "Check for updates" can be pressed without
+   the internet and without depending on what is published today. */
+function fakeReleases() {
+  const releases = { latest: "0.0.0", status: 200, asked: 0 };
+  const server = http.createServer((req, res) => {
+    if (req.url !== "/latest") { res.writeHead(404); res.end(); return; }
+    releases.asked++;
+    const name = "IamDJK-Stream-Notes-Setup-" + releases.latest + ".exe";
+    res.writeHead(releases.status, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({
+      tag_name: "v" + releases.latest,
+      assets: [{ name, size: 1000, browser_download_url: releases.origin + "/download/v" + releases.latest + "/" + name }]
+    }));
+  });
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      releases.origin = "http://127.0.0.1:" + server.address().port;
+      releases.api = releases.origin + "/latest";
+      releases.close = () => server.close();
+      resolve(releases);
+    });
+  });
+}
+
 async function main() {
+  const releases = await fakeReleases();
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "djk-smoke-"));
   // A copy of Node under another name: a real, long-running program we can start and stop.
   const fakePath = path.join(dataDir, FAKE_OBS);
@@ -47,7 +72,7 @@ async function main() {
   if (!isWindows) fs.chmodSync(fakePath, 0o755);
   const startFakeObs = () => spawn(fakePath, ["-e", "setTimeout(() => {}, 600000)"], { stdio: "ignore" });
 
-  const env = Object.assign({}, process.env, { DJK_DATA_DIR: dataDir, DJK_OBS_NAMES: FAKE_OBS, DJK_FAST_POLL: "1" });
+  const env = Object.assign({}, process.env, { DJK_DATA_DIR: dataDir, DJK_OBS_NAMES: FAKE_OBS, DJK_FAST_POLL: "1", DJK_UPDATE_API: releases.api });
   const problems = [];
   const appLog = [];
   let step = "";
@@ -159,7 +184,11 @@ async function main() {
     await page.fill('input[aria-label="New checklist item"]', "Shiny counter reset?");
     await page.press('input[aria-label="New checklist item"]', "Enter");
     await page.waitForFunction(() => document.querySelector("#count-checklist").textContent === "0/7");
+    // Retype a label and go straight to a button: the field saves and that one click still lands.
+    await page.fill('input[aria-label="Checklist item 7"]', "Shiny counter at zero?");
     await page.click('button:has-text("Done editing")');
+    await page.waitForSelector('button:has-text("Edit list")', { timeout: 3000 });
+    assert.equal(await page.locator(".check").last().textContent(), "Shiny counter at zero?");
     assert.deepEqual(await page.locator(".presets .chipbtn[aria-pressed]").allTextContents(), ["Default", "Shiny hunt"]);
     assert.equal(await page.textContent("#status-eyebrow"), "Shiny hunt checklist");
     await shot(page, "2b-presets");
@@ -185,6 +214,30 @@ async function main() {
     assert.match(await page.locator(".copyfield code").textContent(), /^http:\/\/127\.0\.0\.1:7499\/reminder\?key=.+&from=\$user&text=\$encodeForUrl\[\$arg\[all\]\]$/);
     await shot(page, "3-settings");
 
+    say("Check for updates: newest, a failed check, then a newer version on offer");
+    const version = require(path.join(desktop, "package.json")).version;
+    const updateLine = () => page.locator("#update-card .statusline").textContent();
+    assert.equal(await updateLine(), "Version " + version);
+    assert.equal(releases.asked, 0, "nothing is checked until he asks");
+    releases.latest = version;
+    await page.click('#update-card button:has-text("Check for updates")');
+    await page.waitForSelector('#update-card .statusline:has-text("is the newest")', { timeout: 10000 });
+    assert.equal(await updateLine(), "Version " + version + " is the newest");
+    releases.status = 500;
+    await page.click('#update-card button:has-text("Check again")');
+    await page.waitForSelector("#update-card .statusline.bad", { timeout: 10000 });
+    assert.equal(await updateLine(), "Could not check for updates: GitHub answered with an error (500).");
+    assert.equal(await page.isVisible('#update-card button:has-text("Open the download page")'), true);
+    releases.status = 200;
+    releases.latest = "99.0.0";
+    await page.click('#update-card button:has-text("Try again")');
+    await page.waitForSelector('#update-card .statusline:has-text("is out")', { timeout: 10000 });
+    assert.equal(await updateLine(), "Version 99.0.0 is out");
+    // A built copy can install the update itself; a copy run from source can only point at the download page.
+    assert.equal(await page.locator("#update-card .btn.primary").textContent(), process.env.DJK_APP_EXE ? "Download and install" : "Open the download page");
+    assert.equal(releases.asked, 3);
+    await shot(page, "3b-update");
+
     say("quitting saves everything; restarting mid-stream keeps the ticks");
     await quit(app);
     const saved = readNotes();
@@ -201,6 +254,19 @@ async function main() {
     assert.equal(await page.isVisible("#view-reminders"), true, "no second pop-up of the checklist");
     assert.equal(await page.textContent("#count-reminders"), "4");
     assert.deepEqual((await page.evaluate(() => window.djkHost.getState())).presets.map((p) => p.name), ["Default", "Shiny hunt"], "presets survive a restart");
+
+    say("OBS closed and reopened straight away is a new stream: fresh checklist, no recap in between");
+    await page.click("#win-close");
+    await wait(300);
+    obs.kill();
+    obs = startFakeObs();
+    await page.waitForFunction(() => document.querySelector("#count-checklist").textContent === "0/6", null, { timeout: 15000 });
+    await wait(400);
+    assert.equal(await page.textContent("#status-title"), "0 of 6 ready");
+    assert.equal(await page.isVisible("#view-checklist"), true);
+    assert.equal(await page.isHidden("#recap"), true);
+    assert.equal((await mainWindow(app)).visible, true, "the window comes back for the new stream");
+    assert.equal(await page.textContent("#obs-pill-text"), "OBS open");
 
     say("when OBS closes, the recap lists what is still open");
     obs.kill();
@@ -219,7 +285,7 @@ async function main() {
     assert.deepEqual(problems, [], "no page errors and nothing blocked by the content policy");
     assert.deepEqual(
       appLog.filter((line) => /^(OBS|Chat)/.test(line)),
-      ["Chat reminder saved from kestrel_mod", "OBS opened", "Chat reminder saved from Firebot test", "OBS closed"]
+      ["Chat reminder saved from kestrel_mod", "OBS opened", "Chat reminder saved from Firebot test", "OBS closed", "OBS opened", "OBS closed"]
     );
     console.log("PASS: the app, the OBS watch and the Firebot link all work on " + process.platform);
   } catch (error) {
@@ -231,6 +297,7 @@ async function main() {
   } finally {
     if (obs) obs.kill();
     if (running) await quit(running).catch(() => {});
+    releases.close();
   }
 }
 

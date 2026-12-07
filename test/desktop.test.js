@@ -12,6 +12,7 @@ const Core = require("../ui/core.js");
 const { createStore } = require("../desktop/lib/store.js");
 const { createObsWatch, parseTasklist, parsePs, listProcessNames, defaultNames } = require("../desktop/lib/obs-watch.js");
 const { createFirebotListener, looksUnfilled } = require("../desktop/lib/firebot-listener.js");
+const { createUpdater, parseVersion, isNewer, readRelease, API_URL, DOWNLOAD_PREFIX } = require("../desktop/lib/updater.js");
 
 const tempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), "djk-test-"));
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -77,9 +78,13 @@ test("an unreadable notes file is set aside, not deleted", () => {
 /* ---------- OBS watcher ---------- */
 test("tasklist and ps output are read correctly", () => {
   const tasklist = '"System Idle Process","0","Services","0","8 K"\r\n"obs64.exe","18244","Console","1","412,096 K"\r\n"Firebot.exe","9120","Console","1","201,332 K"\r\n';
-  assert.deepEqual(parseTasklist(tasklist), ["system idle process", "obs64.exe", "firebot.exe"]);
+  assert.deepEqual(parseTasklist(tasklist), [
+    { name: "system idle process", pid: 0 }, { name: "obs64.exe", pid: 18244 }, { name: "firebot.exe", pid: 9120 }
+  ]);
   assert.deepEqual(parseTasklist("INFO: No tasks are running which match the specified criteria.\r\n"), []);
-  assert.deepEqual(parsePs("systemd\n/usr/bin/obs\n  bash  \n"), ["systemd", "obs", "bash"]);
+  assert.deepEqual(parsePs("    1 systemd\n 4312 /usr/bin/obs\n  977 Web Content  \n\n"), [
+    { name: "systemd", pid: 1 }, { name: "obs", pid: 4312 }, { name: "web content", pid: 977 }
+  ]);
   assert.deepEqual(defaultNames("win32"), ["obs64.exe", "obs32.exe", "obs.exe"]);
 });
 
@@ -97,6 +102,49 @@ test("the watcher reports open and close once each, and ignores a single blip", 
   await wait(150);
   watch.stop();
   assert.deepEqual(events, [[false, true], [true, false], [false, false]]);
+});
+
+test("OBS closed and reopened between two looks counts as a new opening", async () => {
+  const obs = (pid) => [{ name: "explorer.exe", pid: 4 }, { name: "obs64.exe", pid }];
+  // Open, still open, then a different OBS without ever seeing it gone; later one blip, same OBS; then gone and back as a new one.
+  const answers = [[], obs(100), obs(100), obs(200), obs(200), [], obs(200), [], obs(300), obs(300)];
+  let step = 0;
+  const events = [];
+  const watch = createObsWatch({
+    names: ["obs64.exe"],
+    list: async () => answers[Math.min(step++, answers.length - 1)],
+    onChange: (running, info) => events.push([running, !!info.restarted]),
+    intervals: { closed: 5, open: 5, confirm: 5 }
+  });
+  watch.start();
+  await wait(150);
+  watch.stop();
+  assert.deepEqual(events, [
+    [false, false], [true, false],   // opened
+    [false, true], [true, true],     // 100 became 200: closed and opened again
+    [false, true], [true, true]      // one empty look, then 300: also a new OBS
+  ]);
+});
+
+test("a second OBS beside the first is not a restart", async () => {
+  const answers = [
+    [{ name: "obs64.exe", pid: 100 }],
+    [{ name: "obs64.exe", pid: 100 }, { name: "obs64.exe", pid: 200 }],
+    [{ name: "obs64.exe", pid: 200 }],
+    [{ name: "obs64.exe", pid: 200 }]
+  ];
+  let step = 0;
+  const events = [];
+  const watch = createObsWatch({
+    names: ["obs64.exe"],
+    list: async () => answers[Math.min(step++, answers.length - 1)],
+    onChange: (running, info) => events.push([running, !!info.restarted]),
+    intervals: { closed: 5, open: 5, confirm: 5 }
+  });
+  watch.start();
+  await wait(80);
+  watch.stop();
+  assert.deepEqual(events, [[true, false]]);
 });
 
 test("OBS already running at startup is flagged as such", async () => {
@@ -161,6 +209,31 @@ test("a real process is seen starting and stopping", { skip: process.platform ==
   await wait(700);
   watch.stop();
   assert.deepEqual(events, [[false, true], [true, false], [false, false]]);
+});
+
+test("a real process closed and started again straight away is seen as a restart", { skip: process.platform === "win32" }, async () => {
+  const dir = tempDir();
+  const fake = path.join(dir, "djkfakeobs2");
+  fs.copyFileSync("/bin/sleep", fake);
+  fs.chmodSync(fake, 0o755);
+  const events = [];
+  const watch = createObsWatch({
+    names: ["djkfakeobs2"],
+    onChange: (running, info) => events.push([running, !!info.restarted]),
+    // Looks only every 400 ms while "OBS" is open, so the swap below happens between two looks.
+    intervals: { closed: 40, open: 400, confirm: 40 }
+  });
+  watch.start();
+  await wait(200);
+  const first = spawn(fake, ["30"], { stdio: "ignore" });
+  await wait(300);
+  assert.equal(watch.running, true);
+  first.kill("SIGKILL");
+  const second = spawn(fake, ["30"], { stdio: "ignore" });
+  await wait(900);
+  watch.stop();
+  second.kill("SIGKILL");
+  assert.deepEqual(events, [[false, false], [true, false], [false, true], [true, true]]);
 });
 
 /* ---------- Firebot listener ---------- */
@@ -284,4 +357,249 @@ test("the full path: Firebot's address into the store, as the app wires it", asy
   assert.equal(store.state.reminders[0].text, "update the !socials command <3");
   assert.equal(store.state.reminders[0].source, "firebot");
   await fb.stop();
+});
+
+/* ---------- updates ---------- */
+/* A pretend GitHub on this PC: one "latest release" answer and one installer file. */
+function fakeGitHub() {
+  const state = { status: 200, release: null, body: null, file: Buffer.alloc(0), slow: false, hits: [] };
+  const server = http.createServer((req, res) => {
+    state.hits.push(req.url);
+    if (req.url === "/latest") {
+      res.writeHead(state.status, { "Content-Type": "application/json" });
+      res.end(state.body !== null ? state.body : JSON.stringify(state.release));
+      return;
+    }
+    if (req.url.startsWith("/download/")) {
+      res.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Length": state.file.length });
+      if (!state.slow) { res.end(state.file); return; }
+      // Half now, the rest never: a download that stalls.
+      res.write(state.file.subarray(0, Math.floor(state.file.length / 2)));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      const origin = "http://127.0.0.1:" + server.address().port;
+      state.origin = origin;
+      state.api = origin + "/latest";
+      state.prefix = origin + "/download/";
+      state.publish = (version, file, extra) => {
+        const hash = require("node:crypto").createHash("sha256").update(file).digest("hex");
+        state.file = file;
+        state.release = {
+          tag_name: "v" + version,
+          assets: [Object.assign({
+            name: "IamDJK-Stream-Notes-Setup-" + version + ".exe",
+            size: file.length,
+            digest: "sha256:" + hash,
+            browser_download_url: state.prefix + "v" + version + "/IamDJK-Stream-Notes-Setup-" + version + ".exe"
+          }, extra)]
+        };
+      };
+      state.close = () => new Promise((done) => { server.closeAllConnections(); server.close(done); });
+      resolve(state);
+    });
+  });
+}
+
+function makeUpdater(github, more) {
+  const seen = [];
+  const launched = [];
+  const dir = path.join(tempDir(), "update");
+  const updater = createUpdater(Object.assign({
+    current: "0.2.0",
+    fetch,
+    dir,
+    canInstall: true,
+    apiUrl: github.api,
+    downloadPrefix: github.prefix,
+    launch: (file) => { launched.push({ file, bytes: fs.readFileSync(file) }); },
+    onChange: (view) => seen.push(view)
+  }, more));
+  return { updater, seen, launched, leftBehind: () => (fs.existsSync(dir) ? fs.readdirSync(dir) : []) };
+}
+
+test("version numbers compare as numbers, not as text", () => {
+  assert.deepEqual(parseVersion("v1.4.0"), [1, 4, 0]);
+  assert.deepEqual(parseVersion("0.10.2"), [0, 10, 2]);
+  assert.equal(parseVersion("1.4"), null);
+  assert.equal(parseVersion("v1.4.0-beta"), null);
+  assert.equal(parseVersion(undefined), null);
+  assert.equal(isNewer("0.10.0", "0.9.9"), true, "ten is more than nine");
+  assert.equal(isNewer("v0.2.1", "0.2.0"), true);
+  assert.equal(isNewer("1.0.0", "0.9.9"), true);
+  assert.equal(isNewer("0.2.0", "0.2.0"), false);
+  assert.equal(isNewer("0.1.9", "0.2.0"), false);
+  assert.equal(isNewer("nonsense", "0.2.0"), false);
+});
+
+test("only this app's own installer, from this repo's downloads, is accepted", () => {
+  const prefix = DOWNLOAD_PREFIX;
+  assert.equal(prefix, "https://github.com/Dark-Sanity/iamdjk-stream-notes/releases/download/");
+  assert.equal(API_URL, "https://api.github.com/repos/Dark-Sanity/iamdjk-stream-notes/releases/latest");
+  const good = {
+    name: "IamDJK-Stream-Notes-Setup-0.3.0.exe",
+    size: 1234,
+    digest: "sha256:" + "ab".repeat(32),
+    browser_download_url: prefix + "v0.3.0/IamDJK-Stream-Notes-Setup-0.3.0.exe"
+  };
+  assert.deepEqual(readRelease({ tag_name: "v0.3.0", assets: [{ name: "notes.txt" }, good] }, prefix), {
+    version: "0.3.0", name: good.name, url: good.browser_download_url, size: 1234, sha256: "ab".repeat(32)
+  });
+  // No digest on the release: the size is still checked.
+  assert.equal(readRelease({ tag_name: "v0.3.0", assets: [Object.assign({}, good, { digest: null })] }, prefix).sha256, "");
+  const refused = [
+    { tag_name: "v0.3.0", assets: [Object.assign({}, good, { browser_download_url: "https://example.com/IamDJK-Stream-Notes-Setup-0.3.0.exe" })] },
+    { tag_name: "v0.3.0", assets: [Object.assign({}, good, { name: "IamDJK-Stream-Notes-Setup-0.4.0.exe" })] },
+    { tag_name: "v0.3.0", assets: [Object.assign({}, good, { name: "..\\evil.exe" })] },
+    { tag_name: "v0.3.0", assets: [] },
+    { tag_name: "v0.3.0" }
+  ];
+  refused.forEach((json) => assert.throws(() => readRelease(json, prefix), /installer is not there yet/));
+  [null, "text", {}, { tag_name: "latest" }].forEach((json) => assert.throws(() => readRelease(json, prefix), /could not be read/));
+});
+
+test("a check says newest, newer, or plainly what went wrong", async () => {
+  const github = await fakeGitHub();
+  try {
+    const { updater, seen } = makeUpdater(github);
+    assert.equal(updater.view.state, "idle");
+
+    github.publish("0.2.0", Buffer.from("same"));
+    await updater.check();
+    assert.deepEqual(seen.map((v) => v.state), ["checking", "current"]);
+    assert.equal(updater.view.latest, "0.2.0");
+
+    github.publish("0.1.0", Buffer.from("older"));
+    await updater.check();
+    assert.equal(updater.view.state, "current", "an older release is not an update");
+
+    github.publish("0.3.0", Buffer.from("newer"));
+    await updater.check();
+    assert.deepEqual([updater.view.state, updater.view.latest, updater.view.error], ["available", "0.3.0", null]);
+
+    github.release.assets = [];
+    await updater.check();
+    assert.deepEqual([updater.view.state, updater.view.error], ["error", "Could not check for updates: version 0.3.0 is out, but its installer is not there yet."]);
+
+    github.status = 404;
+    await updater.check();
+    assert.equal(updater.view.error, "Could not check for updates: no published version was found.");
+    github.status = 403;
+    await updater.check();
+    assert.equal(updater.view.error, "Could not check for updates: GitHub is busy. Try again in a few minutes.");
+    github.status = 500;
+    await updater.check();
+    assert.equal(updater.view.error, "Could not check for updates: GitHub answered with an error (500).");
+    github.status = 200;
+    github.body = "<html>not json</html>";
+    await updater.check();
+    assert.equal(updater.view.error, "Could not check for updates: GitHub's answer could not be read.");
+    assert.equal(updater.view.latest, null);
+
+    // After an error, installing is not on offer.
+    await updater.install();
+    assert.equal(updater.view.state, "error");
+  } finally {
+    await github.close();
+  }
+
+  // Nothing listening at all: no internet.
+  const offline = makeUpdater({ api: github.api, prefix: github.prefix });
+  await offline.updater.check();
+  assert.equal(offline.updater.view.error, "Could not check for updates: GitHub could not be reached. Check the internet connection.");
+});
+
+test("an update is downloaded, checked against the release and handed to the installer", async () => {
+  const github = await fakeGitHub();
+  try {
+    const installer = require("node:crypto").randomBytes(300000);
+    github.publish("0.3.0", installer);
+    const { updater, seen, launched } = makeUpdater(github);
+
+    await updater.install();
+    assert.deepEqual([updater.view.state, launched.length], ["idle", 0], "nothing to install before a check");
+
+    await updater.check();
+    await updater.install();
+    assert.equal(launched.length, 1);
+    assert.equal(path.basename(launched[0].file), "IamDJK-Stream-Notes-Setup-0.3.0.exe");
+    assert.equal(launched[0].bytes.equals(installer), true, "the file on disk is the release's installer, byte for byte");
+    assert.equal(updater.view.state, "installing");
+    const states = seen.map((v) => v.state).filter((s, i, all) => s !== all[i - 1]);
+    assert.deepEqual(states, ["checking", "available", "downloading", "installing"]);
+    const progress = seen.filter((v) => v.state === "downloading").map((v) => v.progress);
+    assert.equal(progress[0], 0);
+    assert.equal(progress[progress.length - 1], 100);
+    assert.deepEqual(progress, progress.slice().sort((a, b) => a - b), "progress only goes up");
+  } finally {
+    await github.close();
+  }
+});
+
+test("a damaged or swapped download is thrown away, not run", async () => {
+  const github = await fakeGitHub();
+  try {
+    const installer = Buffer.from("the real installer, as published");
+    const cases = [
+      ["different bytes, same length", () => { github.publish("0.3.0", installer); github.file = Buffer.from("an impostor of the very same len"); }],
+      ["shorter than the release says", () => { github.publish("0.3.0", installer); github.file = installer.subarray(0, 10); }],
+      ["longer than the release says", () => { github.publish("0.3.0", installer); github.file = Buffer.concat([installer, installer]); }],
+      ["no digest on the release, wrong length", () => { github.publish("0.3.0", installer, { digest: null }); github.file = installer.subarray(0, 10); }]
+    ];
+    for (const [name, arrange] of cases) {
+      arrange();
+      const { updater, launched, leftBehind } = makeUpdater(github);
+      await updater.check();
+      await updater.install();
+      assert.equal(launched.length, 0, name + ": the installer is not started");
+      assert.deepEqual(leftBehind(), [], name + ": the bad file is deleted");
+      assert.equal(updater.view.state, "error", name);
+      assert.match(updater.view.error, /^Could not download the update: the download (did not arrive in one piece|was bigger than it should be|was cut off)\.$/, name);
+    }
+
+    // The installer cannot be started (antivirus, a locked temp folder): say so and point at the download page.
+    github.publish("0.3.0", installer);
+    const blocked = makeUpdater(github, { launch: () => { throw new Error("spawn EACCES"); } });
+    await blocked.updater.check();
+    await blocked.updater.install();
+    assert.deepEqual([blocked.updater.view.state, blocked.updater.view.error], ["error", "The installer could not be started. Use the download page instead."]);
+
+    // A copy that the installer did not put there never downloads anything.
+    const portable = makeUpdater(github, { canInstall: false });
+    await portable.updater.check();
+    const before = github.hits.length;
+    await portable.updater.install();
+    assert.deepEqual([portable.updater.view.state, portable.updater.view.canInstall, github.hits.length], ["available", false, before]);
+  } finally {
+    await github.close();
+  }
+});
+
+test("a download can be cancelled, and one that stalls gives up", async () => {
+  const github = await fakeGitHub();
+  try {
+    github.publish("0.3.0", require("node:crypto").randomBytes(200000));
+    github.slow = true;
+
+    const first = makeUpdater(github);
+    await first.updater.check();
+    const running = first.updater.install();
+    while (!first.seen.some((v) => v.state === "downloading" && v.progress > 0)) await wait(10);
+    first.updater.cancel();
+    await running;
+    assert.deepEqual([first.updater.view.state, first.updater.view.progress, first.launched.length], ["available", 0, 0]);
+    assert.deepEqual(first.leftBehind(), [], "the half-downloaded file is deleted");
+
+    const second = makeUpdater(github, { stallMs: 150 });
+    await second.updater.check();
+    await second.updater.install();
+    assert.deepEqual([second.updater.view.state, second.updater.view.error, second.launched.length],
+      ["error", "Could not download the update: the download stopped part-way.", 0]);
+  } finally {
+    await github.close();
+  }
 });

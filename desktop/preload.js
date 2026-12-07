@@ -13,5 +13,6 @@ contextBridge.exposeInMainWorld("djkHost", {
   onEvent: (callback) => { ipcRenderer.on("djk:event", (_event, payload) => callback(payload)); },
   windowAction: (name) => ipcRenderer.send("djk:window", name),
   sendTest: () => ipcRenderer.invoke("djk:sendTest"),
+  update: (name) => ipcRenderer.send("djk:update", name),
   copy: (text) => ipcRenderer.invoke("djk:copy", text)
 });

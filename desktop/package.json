@@ -11,6 +11,8 @@
     "start": "electron .",
     "test": "node --test ../test/core.test.js ../test/desktop.test.js",
     "dist": "electron-builder --win --x64 --publish never",
+    "dist:next": "electron-builder --win --x64 --publish never -c.extraMetadata.version=99.0.0 -c.directories.output=dist-next",
+    "update-test": "node ../test/update.windows.js",
     "smoke": "node ../test/app.smoke.js",
     "pack": "electron-builder --win --x64 --dir --publish never"
   },
