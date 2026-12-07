@@ -196,6 +196,7 @@ svg.icon { width: 16px; height: 16px; flex: none; display: block; }
   text-transform: uppercase;
 }
 .status[data-mode="closed"] .eyebrow { color: var(--muted); }
+.status .eyebrow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.3; }
 .status-title { font: 700 22px/1.1 var(--font-display); text-wrap: balance; }
 .status-sub { margin-top: 5px; color: var(--muted); font-size: 13px; }
 
@@ -442,6 +443,15 @@ svg.icon { width: 16px; height: 16px; flex: none; display: block; }
   background: linear-gradient(90deg, rgba(58, 216, 255, .13), rgba(58, 216, 255, .02));
 }
 .check[aria-checked="true"] .box { background: var(--bolt); border-color: var(--bolt); color: #031322; }
+
+/* presets: one checklist per kind of stream */
+.chips.presets { margin-bottom: 4px; }
+.chipbtn.add { display: inline-flex; align-items: center; gap: 4px; border-style: dashed; }
+.chipbtn.add svg.icon { width: 11px; height: 11px; }
+.presetform { gap: 8px; }
+.presetform .setting-name { font: 600 13px/1 var(--font-display); letter-spacing: .04em; }
+.presetname { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.presetname .field { flex: 1; }
 
 .banner {
   display: flex;

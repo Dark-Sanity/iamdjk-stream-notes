@@ -1,7 +1,7 @@
 {
   "name": "iamdjk-stream-notes",
   "productName": "IamDJK Stream Notes",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Pre-stream checklist and reminder notes for IamDJK, tied to OBS and Firebot.",
   "private": true,
   "author": "IamDJK",

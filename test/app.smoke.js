@@ -149,6 +149,23 @@ async function main() {
     assert.equal(await page.locator(".row.urgent").count(), 1);
     assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.getTitle() === "Quick note").isVisible()), false);
 
+    say("a second checklist preset is created, filled in and switched away from");
+    await page.click("#tab-checklist");
+    await page.click('button:has-text("New preset")');
+    await page.fill("#preset-name", "Shiny hunt");
+    await page.click('button:has-text("Create preset")');
+    await page.waitForFunction(() => document.querySelector("#count-checklist").textContent === "0/6");
+    assert.equal(await page.inputValue("#preset-rename"), "Shiny hunt", "the new preset opens in Edit list");
+    await page.fill('input[aria-label="New checklist item"]', "Shiny counter reset?");
+    await page.press('input[aria-label="New checklist item"]', "Enter");
+    await page.waitForFunction(() => document.querySelector("#count-checklist").textContent === "0/7");
+    await page.click('button:has-text("Done editing")');
+    assert.deepEqual(await page.locator(".presets .chipbtn[aria-pressed]").allTextContents(), ["Default", "Shiny hunt"]);
+    assert.equal(await page.textContent("#status-eyebrow"), "Shiny hunt checklist");
+    await shot(page, "2b-presets");
+    await page.click('.presets .chipbtn:has-text("Default")');
+    await page.waitForFunction(() => document.querySelector("#count-checklist").textContent === "2/6");
+
     say("Settings: the test button, a new shortcut and a new port all take effect");
     await page.click("#tab-settings");
     await page.click('button:has-text("Send a test reminder")');
@@ -173,6 +190,7 @@ async function main() {
     const saved = readNotes();
     assert.equal(saved.reminders.length, 4);
     assert.equal(Object.keys(saved.checked).length, 2);
+    assert.deepEqual(saved.presets.map((p) => [p.name, p.items.length]), [["Default", 6], ["Shiny hunt", 7]]);
     assert.equal(saved.session.endedAt, null);
     assert.deepEqual([saved.settings.hotkey, saved.settings.firebotPort], ["Alt+Shift+R", 7499]);
     ({ app, page } = await launch());
@@ -182,6 +200,7 @@ async function main() {
     assert.equal(await page.textContent("#status-title"), "2 of 6 ready");
     assert.equal(await page.isVisible("#view-reminders"), true, "no second pop-up of the checklist");
     assert.equal(await page.textContent("#count-reminders"), "4");
+    assert.deepEqual((await page.evaluate(() => window.djkHost.getState())).presets.map((p) => p.name), ["Default", "Shiny hunt"], "presets survive a restart");
 
     say("when OBS closes, the recap lists what is still open");
     obs.kill();

@@ -11,6 +11,8 @@ test("a fresh install has the checklist and nothing else", () => {
   assert.deepEqual(s.checklist.slice(0, 3).map((c) => c.label), ["Camera on?", "Water got?", "Microphone muted?"]);
   assert.equal(s.reminders.length, 0);
   assert.equal(Core.isObsOpen(s), false);
+  assert.deepEqual(s.presets.map((p) => p.name), ["Default"]);
+  assert.equal(s.checklist, Core.activePreset(s).items, "the checklist is the preset's own list");
 });
 
 test("adding a reminder trims, flattens and caps the text", () => {
@@ -115,6 +117,78 @@ test("checklist editing: add, rename, move, remove, undo in place", () => {
   assert.equal(run(s, { type: "check/move", id: "c1", dir: -1 }), s, "the first item cannot move up");
 });
 
+// The checklist on screen must always be the list of the preset in use.
+const inStep = (s) => s.checklist === Core.activePreset(s).items && s.presets.some((p) => p.id === s.presetId);
+
+test("presets: a checklist per kind of stream, each with its own checks and ticks", () => {
+  let s = run(Core.defaultState(), { type: "check/toggle", id: "c1" }, { type: "check/toggle", id: "c2" });
+  s = run(s, { type: "preset/add", id: "hunt", name: "  Shiny hunt ", items: s.checklist.map((c) => c.label) });
+  assert.deepEqual(s.presets.map((p) => p.name), ["Default", "Shiny hunt"]);
+  assert.equal(s.presetId, "hunt", "a new preset becomes the one in use");
+  assert.equal(s.checklist.length, 6);
+  assert.equal(s.checklist.some((c) => /^c[1-6]$/.test(c.id)), false, "a copy gets its own item ids");
+  assert.deepEqual(Core.progress(s), { total: 6, done: 0, complete: false }, "and starts unticked");
+  assert.ok(inStep(s));
+
+  // Editing changes the preset in use and leaves the other alone.
+  s = run(s, { type: "check/add", id: "counter", label: "Shiny counter reset?" }, { type: "check/remove", id: s.checklist[0].id }, { type: "check/toggle", id: "counter" });
+  assert.equal(s.presets[0].items.length, 6);
+  assert.equal(s.presets[1].items.length, 6);
+  assert.equal(s.presets[1].items.at(-1).label, "Shiny counter reset?");
+  assert.ok(inStep(s));
+
+  // Switching brings back that preset's list with its ticks.
+  s = run(s, { type: "preset/select", id: "p1" });
+  assert.equal(s.checklist[0].label, "Camera on?");
+  assert.equal(Core.progress(s).done, 2);
+  assert.ok(inStep(s));
+  assert.equal(run(s, { type: "preset/select", id: "p1" }), s);
+  assert.equal(run(s, { type: "preset/select", id: "nope" }), s);
+
+  // Untick all clears the list in use only; opening OBS clears every list.
+  s = run(s, { type: "check/reset" });
+  assert.equal(Core.progress(s).done, 0);
+  assert.equal(Core.progress(run(s, { type: "preset/select", id: "hunt" })).done, 1);
+  s = run(s, { type: "obs/opened" });
+  assert.deepEqual(s.checked, {});
+
+  // An item id is never used by two presets, or ticking one would tick both.
+  assert.equal(run(s, { type: "check/add", id: "counter", label: "clash" }), s);
+});
+
+test("presets: names, limits, rename, delete and undo", () => {
+  let s = run(Core.defaultState(), { type: "preset/add", id: "a", name: "Chatting", items: [] });
+  assert.deepEqual(s.checklist, [], "an empty preset is allowed");
+  assert.equal(run(s, { type: "preset/add", name: "   " }), s, "a preset needs a name");
+  assert.equal(run(s, { type: "preset/add", name: "chatting" }), s, "names differ by more than capitals");
+  assert.equal(run(s, { type: "preset/add", id: "a", name: "Other" }), s);
+  assert.equal(run(s, { type: "preset/add", name: "x".repeat(80), select: false }).presets.at(-1).name.length, Core.MAX_PRESET_NAME);
+  assert.equal(run(s, { type: "preset/add", name: "Quiet", select: false }).presetId, "a", "select: false adds without switching");
+
+  s = run(s, { type: "preset/rename", id: "a", name: "Just chatting" });
+  assert.equal(s.presets[1].name, "Just chatting");
+  assert.equal(run(s, { type: "preset/rename", id: "a", name: "default" }), s, "a rename cannot take another preset's name");
+  assert.equal(run(s, { type: "preset/rename", id: "a", name: "" }), s);
+
+  // Deleting the preset in use falls back to a neighbour; undo puts it back, same place, same checks.
+  s = run(s, { type: "preset/select", id: "p1" }, { type: "check/toggle", id: "c3" });
+  const removed = s.presets[0];
+  let after = run(s, { type: "preset/remove", id: "p1" });
+  assert.deepEqual(after.presets.map((p) => p.id), ["a"]);
+  assert.equal(after.presetId, "a");
+  assert.ok(inStep(after));
+  assert.equal(run(after, { type: "preset/remove", id: "a" }), after, "the last checklist cannot be deleted");
+  after = run(after, { type: "preset/add", id: removed.id, name: removed.name, items: removed.items, index: 0 });
+  assert.deepEqual(after.presets.map((p) => p.id), ["p1", "a"]);
+  assert.deepEqual(after.checklist.map((c) => c.id), ["c1", "c2", "c3", "c4", "c5", "c6"]);
+  assert.equal(Core.progress(after).done, 1, "its ticks come back with it");
+  assert.equal(run(s, { type: "preset/remove", id: "a" }).presetId, "p1", "deleting another preset keeps the one in use");
+
+  let full = Core.defaultState();
+  for (let i = 0; i < 40; i++) full = run(full, { type: "preset/add", name: "Preset " + i });
+  assert.equal(full.presets.length, Core.MAX_PRESETS);
+});
+
 test("settings accept only known keys and usable values", () => {
   let s = Core.defaultState();
   assert.equal(run(s, { type: "settings/set", key: "nope", value: 1 }), s);
@@ -145,6 +219,8 @@ test("whatever is on disk loads into a valid state", () => {
   });
   assert.deepEqual(s.checklist, [{ id: "x", label: "Only one" }]);
   assert.deepEqual(s.checked, { x: true });
+  assert.deepEqual(s.presets, [{ id: "p1", name: "Default", items: [{ id: "x", label: "Only one" }] }], "a file from before presets keeps its checklist as the first preset");
+  assert.equal(s.checklist, s.presets[0].items);
   assert.equal(s.reminders.length, 1);
   assert.equal(s.reminders[0].from, "mod");
   assert.equal(Core.isObsOpen(s), true);
@@ -152,6 +228,34 @@ test("whatever is on disk loads into a valid state", () => {
   assert.equal(s.settings.firebotPort, 7472);
   assert.equal(s.settings.hotkey, "Alt+Shift+N");
   assert.equal("extra" in s.settings, false);
+});
+
+test("presets on disk load back, and the file cannot break their rules", () => {
+  const saved = run(Core.defaultState(),
+    { type: "preset/add", id: "hunt", name: "Shiny hunt", items: ["Counter reset?", "Alert tested?"] },
+    { type: "check/toggle", id: "c1" });
+  const again = Core.migrate(JSON.parse(JSON.stringify(saved)));
+  assert.deepEqual(again, saved, "a saved file loads back exactly");
+  assert.equal(again.checklist, again.presets[1].items);
+
+  const messy = Core.migrate({
+    checklist: [{ id: "old", label: "ignored once presets exist" }],
+    presets: [
+      { id: "a", name: "First", items: [{ id: "i1", label: "One" }, { id: "i1", label: "same id" }, "Two"] },
+      { id: "a", name: "Same id" },
+      { id: "b", name: "" },
+      null,
+      { id: "c", name: "Third", items: [{ id: "i1", label: "id used by First" }, { id: "i3", label: "Three" }] }
+    ],
+    presetId: "gone",
+    checked: { i1: true, i3: true, old: true }
+  });
+  assert.deepEqual(messy.presets.map((p) => p.id), ["a", "c"]);
+  assert.deepEqual(messy.presets[0].items.map((c) => c.label), ["One", "Two"]);
+  assert.deepEqual(messy.presets[1].items, [{ id: "i3", label: "Three" }]);
+  assert.equal(messy.presetId, "a", "an unknown preset falls back to the first");
+  assert.equal(messy.checklist, messy.presets[0].items);
+  assert.deepEqual(messy.checked, { i1: true, i3: true });
 });
 
 test("the Firebot address carries the key and Firebot's own variables", () => {

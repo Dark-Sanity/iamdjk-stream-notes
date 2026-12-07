@@ -34,6 +34,7 @@ const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 's
 const PAGE_ACTIONS = new Set([
   "reminder/add", "reminder/toggle", "reminder/urgent", "reminder/edit", "reminder/remove", "reminder/restore", "reminder/clearDone",
   "check/toggle", "check/reset", "check/add", "check/rename", "check/remove", "check/move",
+  "preset/select", "preset/add", "preset/rename", "preset/remove",
   "settings/set"
 ]);
 

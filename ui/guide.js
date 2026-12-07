@@ -144,6 +144,10 @@
     return h("button", { class: "chipbtn", type: "button", "aria-pressed": String(!!on), text: label });
   }
 
+  function newPresetChip() {
+    return h("button", { class: "chipbtn add", type: "button" }, icon("plus"), "New preset");
+  }
+
   function check(label, on) {
     return h("button", { class: "check", type: "button", "aria-checked": String(!!on) },
       h("span", { class: "box" }, icon("check")),
@@ -244,7 +248,7 @@
       "The whole idea in five steps. Each one is explained further down.",
       h("ol", { class: "night" },
         step("You open OBS",
-          "Stream Notes has been waiting in the system tray since Windows started. It sees OBS start, comes to the front and shows your pre-stream checklist with every tick cleared.",
+          "Stream Notes has been waiting in the system tray since Windows started. It sees OBS start, comes to the front and shows your pre-stream checklist with every tick cleared. If you keep a checklist for each kind of stream, pick tonight's at the top.",
           [pill(true)], "checklist", "More on the checklist"),
         step("You run the checklist",
           "Each tick fills the ring around your logo. Tick the last one and the logo spins once and the window says Ready to go live.",
@@ -358,11 +362,12 @@
 
   function checklist() {
     return section("checklist", "Pre-stream checklist",
-      "The list you run before going live. It opens by itself when OBS starts.",
+      "The list you run before going live. It opens by itself when OBS starts, and you can keep a separate one for each kind of stream.",
       [
         h("div", { class: "g-pair" },
           h("div", { class: "g-figs" },
-            figure("Your checklist just after OBS opens, with two checks ticked.", [
+            figure("Your checklist just after OBS opens, with two presets and two checks ticked.", [
+              h("div", { class: "chips presets" }, chipButton("Default", true), chipButton("Shiny hunt"), newPresetChip()),
               CHECKS.map(function (label, index) { return check(label, index < 2); }),
               h("div", { class: "viewfoot" },
                 h("p", { class: "hint", text: "Ticks clear each time OBS opens." }),
@@ -370,7 +375,11 @@
                 button("btn small", "Edit list", "pencil")
               )
             ]),
-            figure("Edit list, where you rename, reorder, remove and add checks.", [
+            figure("Edit list, where you rename the preset and rename, reorder, remove and add checks.", [
+              h("div", { class: "presetname" },
+                h("span", { class: "hint", text: "Preset name" }),
+                h("input", { class: "field", type: "text", value: "Default", "aria-label": "Sample preset name" })
+              ),
               editRow(CHECKS[0], true),
               editRow(CHECKS[1], false),
               h("div", { class: "addrow" },
@@ -383,16 +392,22 @@
             ["Tick boxes",
               "Click anywhere on a row to tick it. The rows are large on purpose, so they are easy to hit while you are setting up.",
               [h("span", { class: "check sample-check", "aria-checked": "true" }, h("span", { class: "box" }, icon("check")))]],
+            ["Presets",
+              "A preset is a saved checklist with a name. Keep one for each kind of stream and click its name to switch to it. Each preset keeps its own checks and its own ticks, and the app remembers the one you used last.",
+              [chipButton("Shiny hunt", true)]],
+            ["New preset",
+              "Makes another checklist. Give it a name, then start from a copy of the one you are on or from an empty list. You can keep up to " + Core.MAX_PRESETS + ".",
+              [newPresetChip()]],
             ["All ticked",
               "The ring completes, the logo spins once and a green Ready to go live banner appears.",
               [ring(1, true)]],
             ["Fresh every stream",
               "Ticks clear each time OBS opens, so last night's ticks never carry over. If the app itself restarts while OBS is still open, your ticks are kept."],
             ["Untick all",
-              "Clears the ticks by hand.",
+              "Clears the ticks on the checklist you are on.",
               [button("btn small ghost", "Untick all")]],
             ["Edit list",
-              "Rename any check, move it up or down with the arrows, remove it or add a new one. The list holds up to 30 checks and saves as you go.",
+              "Rename any check, move it up or down with the arrows, remove it or add a new one. The preset's name is at the top, and Delete preset is at the bottom once you have more than one. A list holds up to 30 checks and saves as you go.",
               [button("btn small", "Edit list", "pencil")]]
           ])
         ),
@@ -674,6 +689,7 @@
       [
         h("ul", { class: "asklist" },
           h("li", { text: "The checklist. Are those your checks? What is missing, what should go, and in what order?" }),
+          h("li", { text: "Presets. Is one checklist per kind of stream the right idea, and is switching quick enough?" }),
           h("li", { text: "The shortcut. Does " + HOTKEY + " clash with a hotkey in OBS, a game, Discord or a Stream Deck?" }),
           h("li", { text: "Mod reminders. Quiet as they are now, or would you rather have a sound or a pop-up?" }),
           h("li", { text: "The recap. Do you want it to come up when OBS closes?" }),

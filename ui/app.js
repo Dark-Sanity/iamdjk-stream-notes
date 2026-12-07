@@ -22,6 +22,8 @@
     editList: false,      // checklist edit mode
     labelDrafts: {},
     newItem: "",
+    newPreset: null,      // { name, from: "copy" | "empty", error } while the new-preset form is open
+    presetName: null,     // the preset's name while it is being retyped
     doneOpen: false,
     recap: null,          // { startedAt, endedAt } while the after-stream sheet is up
     recapFocus: false,
@@ -97,9 +99,10 @@
     var s = state.session;
     if (Core.isObsOpen(state)) {
       var opened = "OBS opened " + clock(s.startedAt) + ".";
+      var which = state.presets.length > 1 ? Core.activePreset(state).name + " checklist" : "Pre-stream check";
       if (!p.total) return { mode: "open", eyebrow: "OBS is open", title: "No checklist yet", sub: "Add your checks under Pre-stream." };
-      if (p.complete) return { mode: "charged", eyebrow: "Pre-stream check", title: "Ready to go live", sub: "All " + p.total + " checked. " + opened };
-      return { mode: "open", eyebrow: "Pre-stream check", title: p.done + " of " + p.total + " ready", sub: opened };
+      if (p.complete) return { mode: "charged", eyebrow: which, title: "Ready to go live", sub: "All " + p.total + " checked. " + opened };
+      return { mode: "open", eyebrow: which, title: p.done + " of " + p.total + " ready", sub: opened };
     }
     if (s && s.endedAt && Date.now() - s.endedAt < 12 * 3600e3) {
       return {
@@ -369,7 +372,32 @@
     root.textContent = "";
     var p = Core.progress(state);
 
+    var active = Core.activePreset(state);
+
     if (ui.editList) {
+      root.appendChild(h("div", { class: "presetname" },
+        h("label", { class: "hint", for: "preset-rename", text: "Preset name" }),
+        h("input", {
+          class: "field",
+          id: "preset-rename",
+          type: "text",
+          maxlength: Core.MAX_PRESET_NAME,
+          value: ui.presetName !== null ? ui.presetName : active.name,
+          "data-fk": "preset-rename",
+          oninput: function (event) { ui.presetName = event.target.value; },
+          onchange: function (event) {
+            var wanted = Core.cleanText(event.target.value, Core.MAX_PRESET_NAME);
+            ui.presetName = null;
+            if (wanted && wanted !== active.name) {
+              if (presetNameTaken(wanted, active.id)) toast("You already have a preset called " + wanted + ".");
+              else host.dispatch({ type: "preset/rename", id: active.id, name: wanted });
+            }
+            render();
+          },
+          onkeydown: function (event) { if (event.key === "Enter") event.target.blur(); }
+        })
+      ));
+
       state.checklist.forEach(function (c, index) {
         root.appendChild(h("div", { class: "editrow" },
           h("button", {
@@ -435,13 +463,33 @@
 
       root.appendChild(h("div", { class: "viewfoot" },
         h("p", { class: "hint", text: "Changes save as you go." }),
+        state.presets.length > 1 ? h("button", {
+          class: "btn small ghost", type: "button", text: "Delete preset",
+          onclick: function () {
+            var index = state.presets.indexOf(active);
+            ui.editList = false;
+            ui.labelDrafts = {};
+            ui.presetName = null;
+            host.dispatch({ type: "preset/remove", id: active.id });
+            toast("Preset " + active.name + " deleted", {
+              label: "Undo",
+              run: function () {
+                host.dispatch({ type: "preset/add", id: active.id, name: active.name, items: active.items, index: index });
+              }
+            });
+            render();
+          }
+        }) : null,
         h("button", {
           class: "btn primary", type: "button", text: "Done editing", "data-fk": "edit-list",
-          onclick: function () { ui.editList = false; ui.labelDrafts = {}; render(); }
+          onclick: function () { ui.editList = false; ui.labelDrafts = {}; ui.presetName = null; render(); }
         })
       ));
       return;
     }
+
+    root.appendChild(presetBar(active));
+    if (ui.newPreset) root.appendChild(newPresetForm(active));
 
     if (!state.checklist.length) {
       root.appendChild(h("div", { class: "empty" },
@@ -485,6 +533,108 @@
         onclick: function () { ui.editList = true; render(); }
       }, icon("pencil"), "Edit list")
     ));
+  }
+
+  /* Presets: one checklist per kind of stream. A click switches to it. */
+  function presetNameTaken(name, exceptId) {
+    var wanted = name.toLowerCase();
+    return state.presets.some(function (p) { return p.id !== exceptId && p.name.toLowerCase() === wanted; });
+  }
+
+  function presetBar(active) {
+    return h("div", { class: "chips presets", role: "group", "aria-label": "Checklist preset" },
+      state.presets.map(function (p) {
+        return h("button", {
+          class: "chipbtn",
+          type: "button",
+          "aria-pressed": String(p.id === active.id),
+          "data-fk": "preset:" + p.id,
+          text: p.name,
+          onclick: function () {
+            if (p.id === active.id) return;
+            ui.newPreset = null;
+            host.dispatch({ type: "preset/select", id: p.id });
+            render();
+          }
+        });
+      }),
+      !ui.newPreset && state.presets.length < Core.MAX_PRESETS ? h("button", {
+        class: "chipbtn add",
+        type: "button",
+        "data-fk": "preset-new",
+        onclick: function () {
+          ui.newPreset = { name: "", from: "copy", error: "" };
+          render();
+          $("preset-name").focus();
+        }
+      }, icon("plus"), "New preset") : null
+    );
+  }
+
+  function newPresetForm(active) {
+    var draft = ui.newPreset;
+    function cancel() { ui.newPreset = null; render(); }
+    function choice(value, label) {
+      return h("button", {
+        class: "chipbtn",
+        type: "button",
+        "aria-pressed": String(draft.from === value),
+        "data-fk": "preset-from:" + value,
+        text: label,
+        onclick: function () { draft.from = value; render(); }
+      });
+    }
+    return h("form", {
+      class: "card presetform",
+      autocomplete: "off",
+      onsubmit: function (event) {
+        event.preventDefault();
+        var name = Core.cleanText(draft.name, Core.MAX_PRESET_NAME);
+        if (!name || presetNameTaken(name, null)) {
+          draft.error = name ? "You already have a preset called " + name + "." : "Give the preset a name.";
+          render();
+          $("preset-name").focus();
+          return;
+        }
+        // Straight into Edit list, so the new checklist can be shaped right away.
+        ui.newPreset = null;
+        ui.editList = true;
+        host.dispatch({
+          type: "preset/add",
+          name: name,
+          items: draft.from === "copy" ? state.checklist.map(function (c) { return c.label; }) : []
+        });
+        render();
+      }
+    },
+      h("label", { class: "setting-name", for: "preset-name", text: "New preset" }),
+      h("input", {
+        class: "field",
+        id: "preset-name",
+        type: "text",
+        maxlength: Core.MAX_PRESET_NAME,
+        placeholder: "Name it, like Shiny hunt",
+        value: draft.name,
+        "data-fk": "preset-name",
+        oninput: function (event) {
+          draft.name = event.target.value;
+          if (draft.error) { draft.error = ""; render(); } // the complaint was about the old name
+        },
+        onkeydown: function (event) {
+          if (event.key === "Escape") { event.stopPropagation(); cancel(); }
+        }
+      }),
+      h("div", { class: "rowflex", role: "group", "aria-label": "Start from" },
+        h("span", { class: "hint", text: "Start from" }),
+        choice("copy", "A copy of " + active.name),
+        choice("empty", "An empty list")
+      ),
+      draft.error ? h("p", { class: "setting-help bad", role: "alert", text: draft.error }) : null,
+      h("div", { class: "rowflex" },
+        h("button", { class: "btn primary small", type: "submit", text: "Create preset" }),
+        h("button", { class: "btn small ghost", type: "button", text: "Cancel", onclick: cancel })
+      )
+    );
   }
 
   /* ---------- settings ---------- */
@@ -812,6 +962,8 @@
     if (event.type === "obs") {
       ui.editing = null;
       $("toasts").textContent = ""; // nothing stale on top of the checklist or the recap
+      ui.newPreset = null;
+      ui.presetName = null;
       if (event.open) {
         ui.recap = null;
         ui.editList = false;
@@ -1051,6 +1203,8 @@
     ui.filter = "all";
     ui.editing = null;
     ui.editList = false;
+    ui.newPreset = null;
+    ui.presetName = null;
     ui.recap = null;
     ui.lastIn = null;
   }
@@ -1154,6 +1308,18 @@
       var now = Date.now();
       var s = Core.defaultState();
       s.settings.firebotKey = "preview-key";
+      s.presets.push({
+        id: "sample-p2",
+        name: "Shiny hunt",
+        items: [
+          { id: "sample-c1", label: "Camera on?" },
+          { id: "sample-c2", label: "Water got?" },
+          { id: "sample-c3", label: "Microphone muted?" },
+          { id: "sample-c4", label: "Shiny counter reset?" },
+          { id: "sample-c5", label: "Shiny sound alert tested?" },
+          { id: "sample-c6", label: "Encounter overlay showing?" }
+        ]
+      });
       s.reminders = [
         { id: "sample1", text: "Fix the shiny sound alert, it did not fire", urgent: true, source: "me", from: null, createdAt: now - 26 * 3600e3, doneAt: null, sessionId: null },
         { id: "sample2", text: "Clip the double shiny from last night", urgent: false, source: "firebot", from: "kestrel_mod", createdAt: now - 25 * 3600e3, doneAt: null, sessionId: null },

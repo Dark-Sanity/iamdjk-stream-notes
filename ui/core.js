@@ -8,12 +8,15 @@
 })(typeof self !== "undefined" ? self : this, function () {
   "use strict";
 
-  var VERSION = 1;
+  var VERSION = 2; // 2 added presets: several named checklists
   var MAX_NOTE = 300;
   var MAX_LABEL = 80;
   var MAX_NAME = 40;
   var MAX_REMINDERS = 500;
   var MAX_CHECKLIST = 30;
+  var MAX_PRESETS = 20;
+  var MAX_PRESET_NAME = 30;
+  var DEFAULT_PRESET_NAME = "Default";
   var DUPLICATE_WINDOW_MS = 15000;
 
   var DEFAULT_CHECKLIST = [
@@ -41,12 +44,17 @@
   }
 
   function defaultState() {
+    var items = DEFAULT_CHECKLIST.map(function (label, i) {
+      return { id: "c" + (i + 1), label: label };
+    });
     return {
       v: VERSION,
-      checklist: DEFAULT_CHECKLIST.map(function (label, i) {
-        return { id: "c" + (i + 1), label: label };
-      }),
-      checked: {},
+      // Presets are the saved checklists, one per kind of stream. "checklist"
+      // is always the list of the preset in use (the same array, not a copy).
+      presets: [{ id: "p1", name: DEFAULT_PRESET_NAME, items: items }],
+      presetId: "p1",
+      checklist: items,
+      checked: {}, // ticks by item id; item ids are unique across all presets
       reminders: [],
       session: null, // { id, startedAt, endedAt } for the current or last OBS run
       settings: defaultSettings()
@@ -79,6 +87,45 @@
     return !!(state.session && !state.session.endedAt);
   }
 
+  function findPreset(state, id) {
+    for (var i = 0; i < state.presets.length; i++) if (state.presets[i].id === id) return state.presets[i];
+    return null;
+  }
+
+  function activePreset(state) {
+    return findPreset(state, state.presetId) || state.presets[0];
+  }
+
+  /* Two presets may not share a name, whatever the capitals. */
+  function nameTaken(state, name, exceptId) {
+    var wanted = name.toLowerCase();
+    return state.presets.some(function (p) { return p.id !== exceptId && p.name.toLowerCase() === wanted; });
+  }
+
+  function itemIds(presets) {
+    var ids = {};
+    presets.forEach(function (p) { p.items.forEach(function (c) { ids[c.id] = true; }); });
+    return ids;
+  }
+
+  /* A list of checks made safe to keep. Entries are labels or { id, label }.
+     "taken" holds the ids already in use and collects the new ones: an entry
+     whose id is taken is dropped, an entry without an id gets a fresh one. */
+  function cleanItems(list, taken) {
+    var out = [];
+    if (!Array.isArray(list)) return out;
+    list.forEach(function (entry) {
+      if (out.length >= MAX_CHECKLIST || entry == null) return;
+      var given = typeof entry === "object" ? entry : { label: entry };
+      var label = cleanText(given.label, MAX_LABEL);
+      var id = given.id == null || given.id === "" ? uid("c") : cleanText(given.id, 40);
+      if (!label || !id || taken[id]) return;
+      taken[id] = true;
+      out.push({ id: id, label: label });
+    });
+    return out;
+  }
+
   function mapReminder(state, id, fn) {
     var changed = false;
     var reminders = state.reminders.map(function (r) {
@@ -100,7 +147,21 @@
     return out.slice(0, MAX_REMINDERS);
   }
 
+  /* Every change goes through here. Edits to the checklist are edits to the
+     preset in use, so its copy is brought in line after each step. */
   function reduce(state, action) {
+    var next = step(state, action);
+    if (next === state) return state;
+    var active = activePreset(next);
+    if (active.items === next.checklist) return next;
+    return assign(next, {
+      presets: next.presets.map(function (p) {
+        return p.id === active.id ? assign(p, { items: next.checklist }) : p;
+      })
+    });
+  }
+
+  function step(state, action) {
     var now = typeof action.at === "number" ? action.at : Date.now();
 
     switch (action.type) {
@@ -172,14 +233,21 @@
         return assign(state, { checked: checked });
       }
 
-      case "check/reset":
-        return Object.keys(state.checked).length ? assign(state, { checked: {} }) : state;
+      case "check/reset": {
+        // Unticks the list in use. Ticks on other presets are left alone.
+        var unticked = assign(state.checked, {});
+        var hadTicks = false;
+        state.checklist.forEach(function (c) {
+          if (unticked[c.id]) { delete unticked[c.id]; hadTicks = true; }
+        });
+        return hadTicks ? assign(state, { checked: unticked }) : state;
+      }
 
       case "check/add": {
         var label = cleanText(action.label, MAX_LABEL);
         if (!label || state.checklist.length >= MAX_CHECKLIST) return state;
         var added = { id: action.id || uid("c"), label: label };
-        if (state.checklist.some(function (c) { return c.id === added.id; })) return state;
+        if (itemIds(state.presets)[added.id]) return state;
         var withItem = state.checklist.slice();
         // "index" puts an undone removal back where it was; otherwise it goes last.
         var at = typeof action.index === "number" ? Math.max(0, Math.min(withItem.length, action.index)) : withItem.length;
@@ -213,6 +281,47 @@
         var item = moved.splice(from2, 1)[0];
         moved.splice(to, 0, item);
         return assign(state, { checklist: moved });
+      }
+
+      case "preset/select": {
+        var chosen = findPreset(state, action.id);
+        if (!chosen || chosen.id === state.presetId) return state;
+        return assign(state, { presetId: chosen.id, checklist: chosen.items });
+      }
+
+      case "preset/add": {
+        // items: labels for a new list (or a copy of one), { id, label } to put
+        // a deleted preset back as it was. Left out, the preset starts empty.
+        var presetName = cleanText(action.name, MAX_PRESET_NAME);
+        if (!presetName || state.presets.length >= MAX_PRESETS || nameTaken(state, presetName, null)) return state;
+        var presetId = action.id == null ? uid("p") : cleanText(action.id, 40);
+        if (!presetId || findPreset(state, presetId)) return state;
+        var fresh = { id: presetId, name: presetName, items: cleanItems(action.items, itemIds(state.presets)) };
+        var presets = state.presets.slice();
+        var spot = typeof action.index === "number" ? Math.max(0, Math.min(presets.length, action.index)) : presets.length;
+        presets.splice(spot, 0, fresh);
+        if (action.select === false) return assign(state, { presets: presets });
+        return assign(state, { presets: presets, presetId: fresh.id, checklist: fresh.items });
+      }
+
+      case "preset/rename": {
+        var target = findPreset(state, action.id);
+        var newName = cleanText(action.name, MAX_PRESET_NAME);
+        if (!target || !newName || target.name === newName || nameTaken(state, newName, target.id)) return state;
+        return assign(state, {
+          presets: state.presets.map(function (p) {
+            return p.id === target.id ? assign(p, { name: newName }) : p;
+          })
+        });
+      }
+
+      case "preset/remove": {
+        var gone = state.presets.findIndex(function (p) { return p.id === action.id; });
+        if (gone < 0 || state.presets.length < 2) return state; // there is always one checklist
+        var remaining = state.presets.filter(function (p) { return p.id !== action.id; });
+        if (state.presetId !== action.id) return assign(state, { presets: remaining });
+        var neighbour = remaining[Math.min(gone, remaining.length - 1)];
+        return assign(state, { presets: remaining, presetId: neighbour.id, checklist: neighbour.items });
       }
 
       case "obs/opened": {
@@ -305,23 +414,32 @@
     var base = defaultState();
     if (!raw || typeof raw !== "object") return base;
 
-    if (Array.isArray(raw.checklist)) {
-      var seen = {};
-      base.checklist = raw.checklist
-        .map(function (c) {
-          return c && typeof c === "object" ? { id: String(c.id || uid("c")), label: cleanText(c.label, MAX_LABEL) } : null;
-        })
-        .filter(function (c) {
-          if (!c || !c.label || seen[c.id]) return false;
-          seen[c.id] = true;
-          return true;
-        })
-        .slice(0, MAX_CHECKLIST);
+    var taken = {};
+    var presets = [];
+    if (Array.isArray(raw.presets)) {
+      raw.presets.forEach(function (p) {
+        if (!p || typeof p !== "object" || presets.length >= MAX_PRESETS) return;
+        var name = cleanText(p.name, MAX_PRESET_NAME);
+        var id = p.id == null || p.id === "" ? uid("p") : cleanText(p.id, 40);
+        if (!name || !id || presets.some(function (q) { return q.id === id; })) return;
+        presets.push({ id: id, name: name, items: cleanItems(p.items, taken) });
+      });
     }
+    if (!presets.length) {
+      // A file from before presets has one checklist: it becomes the first preset.
+      presets.push({
+        id: "p1",
+        name: DEFAULT_PRESET_NAME,
+        items: Array.isArray(raw.checklist) ? cleanItems(raw.checklist, taken) : base.checklist
+      });
+    }
+    base.presets = presets;
+    base.presetId = (findPreset(base, raw.presetId) || presets[0]).id;
+    base.checklist = activePreset(base).items;
 
     if (raw.checked && typeof raw.checked === "object") {
-      base.checklist.forEach(function (c) {
-        if (raw.checked[c.id]) base.checked[c.id] = true;
+      Object.keys(itemIds(presets)).forEach(function (id) {
+        if (raw.checked[id]) base.checked[id] = true;
       });
     }
 
@@ -389,6 +507,8 @@
     VERSION: VERSION,
     MAX_NOTE: MAX_NOTE,
     MAX_LABEL: MAX_LABEL,
+    MAX_PRESETS: MAX_PRESETS,
+    MAX_PRESET_NAME: MAX_PRESET_NAME,
     defaultState: defaultState,
     defaultSettings: defaultSettings,
     reduce: reduce,
@@ -396,6 +516,7 @@
     cleanText: cleanText,
     normalizeHotkey: normalizeHotkey,
     isObsOpen: isObsOpen,
+    activePreset: activePreset,
     openReminders: openReminders,
     doneReminders: doneReminders,
     progress: progress,

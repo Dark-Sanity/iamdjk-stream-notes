@@ -3,6 +3,7 @@
 A small Windows app for stream nights. It sits in the system tray and:
 
 - **Pops up when OBS opens** with a pre-stream checklist (Camera on? Water got? Microphone muted? ...). The list is yours to edit.
+- **Keeps a checklist per kind of stream.** Save named presets (one for each game, say) and switch between them with one click.
 - **Takes a note in two seconds.** A global shortcut (Alt+Shift+N by default, changeable in Settings) opens a tiny box over whatever is on screen: type, Enter, gone.
 - **Takes reminders from mods.** A mod types `!reminder fix the sound alert` in chat, Firebot passes it on, and it lands in the list with the mod's name on it.
 - **Recaps when OBS closes**, so nothing noted during the stream is forgotten.
