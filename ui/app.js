@@ -586,7 +586,9 @@
 
   function firebotCard() {
     var fb = status.firebot || {};
-    var url = Core.firebotUrl(state.settings, true);
+    // Every install has its own key. The preview shows a made-up one, so its
+    // address is marked as an example and cannot be copied into Firebot by mistake.
+    var url = Core.firebotUrl(isDesktop ? state.settings : Object.assign({}, state.settings, { firebotKey: "EXAMPLE-ONLY" }), true);
     var line;
     if (fb.state === "listening") {
       line = h("p", { class: "statusline" }, h("span", { class: "dot ok" }), "Listening on this PC, port " + fb.port);
@@ -620,12 +622,13 @@
         step("Save, then type ", code("!reminder test"), " in chat. It shows up here within a second.")
       ),
       h("div", { class: "copyfield" },
-        h("code", { text: url, tabindex: "0", "aria-label": "Firebot address" }),
-        h("button", {
+        h("code", { text: url, tabindex: "0", "aria-label": isDesktop ? "Firebot address" : "Example Firebot address" }),
+        isDesktop ? h("button", {
           class: "btn", type: "button",
           onclick: function () { copy(url, "Address copied. Paste it into the HTTP Request effect."); }
-        }, icon("copy"), "Copy")
+        }, icon("copy"), "Copy") : null
       ),
+      isDesktop ? null : h("p", { class: "g-note", id: "fb-example-note", text: "This address is only an example and does not work in Firebot. The installed app shows your own address here, with a Copy button. Each install has its own key." }),
       h("div", { class: "rowflex" },
         h("label", { class: "hint", for: "fb-port", text: "Port" }),
         h("input", {

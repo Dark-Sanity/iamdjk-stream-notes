@@ -462,7 +462,7 @@
             ["Private to your PC",
               "Firebot talks to the app inside your own PC. Nothing is opened to the internet, and the app only accepts messages that carry its private key. That key is part of the address you paste into Firebot."],
             ["Setting it up",
-              ["A one-time job in Firebot. Add a ", code("!reminder"), " command, limit it to mods and paste in one address. The steps and the address are in Settings under Firebot, with a Send a test reminder button to prove the link works."]]
+              ["A one-time job in Firebot. Add a ", code("!reminder"), " command, limit it to mods and paste in one address. The steps and your address are in the installed app, in Settings under Firebot, with a Send a test reminder button to prove the link works. The address shown in this preview is only an example."]]
           ])
         ),
         tryIt("On the app tab, send !reminder from the pretend chat in the test bench. Do it as a mod first, then switch to Viewer.")
@@ -610,6 +610,9 @@
         line("Chat and Firebot",
           "A pretend Twitch chat in the test bench.",
           "Firebot passes on real !reminder messages from your mods."),
+        line("Firebot address",
+          "An example. It does not work in Firebot.",
+          "Your own address, with a key made for your install. Copy it from Settings under Firebot."),
         line("Quick-note shortcut",
           "A button in the test bench opens the box in the corner of the page.",
           HOTKEY + " from any program."),
